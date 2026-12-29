@@ -66,7 +66,10 @@ end
   `now`. `getAt c now k` drops every entry whose age (`now - lastWrite`)
   exceeds the cache's `ttl` before looking up, so an expired entry reads as a
   miss and is purged. Reads do not extend the window; a fresh write resets it.
-  `put`/`get` are simply the no-TTL case (the tick is ignored for expiry).
+  `put`/`get` are simply the no-TTL case: an entry written by `put` never
+  expires, and `get` expires nothing.
+- **Limits.** A cache of capacity 0 stores nothing. `make`/`makeTtl` raise
+  `Domain` on a negative capacity or ttl.
 
 ### TTL example
 
@@ -114,14 +117,14 @@ examples/
   sources.mlb
 test/
   harness.sml    shared assertion harness
-  test.sml       eviction + TTL suite (17 checks)
+  test.sml       eviction + TTL suite (40 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-17 deterministic checks covering LRU eviction order, LFU eviction by
+40 deterministic checks covering LRU eviction order, LFU eviction by
 frequency, the capacity invariant across a sequence of operations, `toList`
 ordering, and TTL expiry. Run `make all-tests` to verify identical output
 under both compilers.

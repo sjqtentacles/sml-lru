@@ -22,24 +22,26 @@ sig
   type ('k, 'v) cache
 
   (* A cache holding at most `capacity` entries, using `policy` for eviction
-     and `eq` to compare keys. No TTL: entries never expire. *)
+     and `eq` to compare keys. No TTL: entries never expire. A cache of
+     capacity 0 stores nothing; a negative capacity raises Domain. *)
   val make : {capacity : int, policy : policy, eq : 'k * 'k -> bool}
              -> ('k, 'v) cache
 
-  (* Like `make`, but entries expire `ttl` ticks after their last write. *)
+  (* Like `make`, but entries expire `ttl` ticks after their last write. A
+     negative ttl raises Domain. *)
   val makeTtl : {capacity : int, policy : policy, ttl : int,
                  eq : 'k * 'k -> bool}
                 -> ('k, 'v) cache
 
   (* Insert or overwrite key->value, returning the updated cache. If the cache
      is at capacity and the key is new, one existing entry is evicted first
-     (per the policy). A write counts as an access for LFU and refreshes the
-     TTL window. *)
+     (per the policy). A write counts as an access for LFU. On a TTL cache an
+     entry written by `put` never expires (use `putAt` to give it a tick), and
+     neither `put` nor `get` purges anything. *)
   val put : ('k, 'v) cache -> 'k -> 'v -> ('k, 'v) cache
 
   (* Look up a key. Returns the value (if present and not expired) together
-     with a new cache reflecting the access (updated recency/frequency, and
-     any TTL-expired entries purged). *)
+     with a new cache reflecting the access (updated recency/frequency). *)
   val get : ('k, 'v) cache -> 'k -> 'v option * ('k, 'v) cache
 
   (* TTL-aware variants. `now` is the current logical tick. `putAt` stamps the
