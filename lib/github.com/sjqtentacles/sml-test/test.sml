@@ -131,14 +131,15 @@ struct
           in loop s end
 
       (* Shrink an int toward 0: halve the gap, plus 0 itself. Ordered so the
-         binary search lands on the boundary value. *)
+         binary search lands on the boundary value. Halving uses `quot`, which
+         truncates toward zero: `~1 div 2 = ~1` would never reach 0. *)
       fun shrinkInt n =
         if n = 0 then []
         else
           let
             fun halves cur acc =
               if cur = 0 then List.rev acc
-              else halves (cur div 2) ((n - cur) :: acc)
+              else halves (Int.quot (cur, 2)) ((n - cur) :: acc)
             val cands = 0 :: halves n []
             (* dedupe while preserving order, drop n itself *)
             fun dedup [] _ = []
@@ -151,14 +152,26 @@ struct
       fun intRange (lo, hi) : int gen =
         if lo > hi then raise Domain
         else
+          let
+            (* The width is computed in LargeInt: `hi - lo` overflows a 32-bit
+               int for wide ranges. Only the non-negative width is converted
+               to a word (Word64.fromInt drops the sign bit of a negative int
+               on Poly/ML 5.7.1). *)
+            val width = Int.toLarge hi - Int.toLarge lo + 1
+            val two64 = 18446744073709551616 : LargeInt.int
+            val () = if width > two64 then raise Domain else ()
+            fun draw s =
+              if width = two64 then nextWord s
+              else wordBelow (W.fromLargeInt width) s
+          in
           { sample = fn s =>
-              let val span = W.fromInt (hi - lo) + 0w1
-                  val (w, _) = wordBelow span s
-              in lo + W.toInt w end
+              let val (w, _) = draw s
+              in Int.fromLarge (Int.toLarge lo + W.toLargeInt w) end
           , shrink = fn n =>
               List.filter (fn m => m >= lo andalso m <= hi andalso m <> n)
                 (shrinkInt n)
           , show = Int.toString }
+          end
 
       val int : int gen = intRange (~1000, 1000)
 
@@ -346,6 +359,38 @@ struct
                  ^ " (after " ^ Int.toString shrinks ^ " shrinks, seed "
                  ^ Word64.toString seed ^ ")") )
 
+  (* Keep a name or failure reason on its own line and out of the reach of TAP
+     directives: line breaks become \n and \r, and `\` and `#` are escaped
+     with a backslash. *)
+  val escape =
+    String.translate
+      (fn #"\n" => "\\n"
+        | #"\r" => "\\r"
+        | #"\\" => "\\\\"
+        | #"#" => "\\#"
+        | c => String.str c)
+
+  (* The reason is printed after ` # `, where a leading TODO or SKIP (in any
+     case) would tell a TAP consumer to ignore the failure. *)
+  fun showReason reason =
+    let
+      val word =
+        String.map Char.toUpper
+          (Substring.string
+             (Substring.dropl Char.isSpace (Substring.full reason)))
+      val directive =
+        String.isPrefix "TODO" word orelse String.isPrefix "SKIP" word
+    in
+      (if directive then "failed: " else "") ^ escape reason
+    end
+
+  fun resultLine (n, name, outcome) =
+    case outcome of
+        NONE => "ok " ^ Int.toString n ^ " - " ^ escape name
+      | SOME reason =>
+          "not ok " ^ Int.toString n ^ " - " ^ escape name
+          ^ " # " ^ showReason reason
+
   (* Execute each test, catching failures per-test. Prints a TAP-style line
      per test ("ok N - name" / "not ok N - name # reason"), a "# Suite: name"
      header per suite, and a final summary. Returns true iff all passed. *)
@@ -364,18 +409,14 @@ struct
             handle TestFailure msg => SOME msg
                  | e => SOME ("unexpected exception: " ^ exnName e)
         in
-          case outcome of
-              NONE =>
-                (passed := !passed + 1;
-                 print ("ok " ^ Int.toString n ^ " - " ^ name ^ "\n"))
-            | SOME reason =>
-                (failed := !failed + 1;
-                 print ("not ok " ^ Int.toString n ^ " - " ^ name
-                        ^ " # " ^ reason ^ "\n"))
+          (case outcome of
+               NONE => passed := !passed + 1
+             | SOME _ => failed := !failed + 1);
+          print (resultLine (n, name, outcome) ^ "\n")
         end
 
       fun runSuite (sname, tests) =
-        (print ("# Suite: " ^ sname ^ "\n");
+        (print ("# Suite: " ^ escape sname ^ "\n");
          List.app runTest tests)
     in
       List.app runSuite suites;

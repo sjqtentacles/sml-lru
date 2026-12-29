@@ -50,6 +50,10 @@ sig
      Pure: the same (size, seed) always produces the same tree. *)
   type 'a gen
 
+  (* Raised when a generator cannot produce a value (see `filter`). `check`
+     reports it as a Failed result; `generate` and `sampleN` let it escape. *)
+  exception GenFailure of string
+
   (* Run a generator at an explicit size and seed, exposing the integrated
      shrink tree and the next seed. *)
   val generate : 'a gen -> int -> seed -> 'a rose * seed
@@ -67,7 +71,9 @@ sig
   val noShrink : 'a gen -> 'a gen
 
   (* Keep only values satisfying the predicate, by bounded resampling; the
-     surviving value's shrink tree is pruned to satisfying candidates too. *)
+     surviving value's shrink tree is pruned to satisfying candidates too.
+     The size grows slowly from the requested one while values are rejected.
+     Raises GenFailure when 1000 tries in a row are rejected. *)
   val filter   : ('a -> bool) -> 'a gen -> 'a gen
   val suchThat : 'a gen -> ('a -> bool) -> 'a gen   (* flip of filter *)
 
@@ -111,7 +117,8 @@ sig
   val ff       : prop              (* fails, no labels *)
   val bool'    : bool -> prop      (* prop from a boolean *)
   val classify : bool -> string -> prop -> prop   (* tag the case if cond holds *)
-  val label    : string -> prop -> prop           (* always tag the case *)
+  val label    : string -> prop -> prop           (* always tag the case;
+                                                     a repeated tag counts once *)
   val collect  : string -> prop -> prop           (* tally a rendered value *)
 
   type property
@@ -125,7 +132,9 @@ sig
   val forAllP : 'a gen -> ('a -> string) -> ('a -> prop) -> property
 
   (* As forAll, but minimisation uses an EXPLICIT user shrinker instead of
-     the generator's integrated tree (QuickCheck-style). *)
+     the generator's integrated tree (QuickCheck-style). Shrinking stops
+     after 10000 steps, so a shrinker that keeps offering a failing value
+     cannot loop forever; the value reached by then is reported. *)
   val forAllShrink : 'a gen -> 'a shrink -> ('a -> string) -> ('a -> bool) -> property
 
   datatype result =
@@ -138,7 +147,9 @@ sig
   val defaultSeed     : seed
   val defaultNumTests : int
 
-  (* Run a property over `numTests` cases from `seed`. Pure & reproducible. *)
+  (* Run a property over `numTests` cases from `seed`. Pure & reproducible.
+     Raises Domain if numTests < 0. If the generator raises GenFailure the
+     result is Failed, with the counterexample "<generator failed: ...>". *)
   val check      : { seed : seed, numTests : int } -> property -> result
   val quickCheck : property -> result   (* check with the defaults *)
 
