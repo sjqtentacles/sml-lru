@@ -22,6 +22,8 @@ struct
 
   type seed = Word64.word
 
+  exception GenFailure of string
+
   (* ---- Lazy rose trees ----------------------------------------------- *)
 
   datatype 'a rose = Rose of 'a * (unit -> 'a rose list)
@@ -34,11 +36,14 @@ struct
 
   (* Monadic bind on rose trees: shrink the outer value (re-running k on each
      outer shrink) and then offer the inner shrinks. This is what makes
-     `bind` preserve integrated shrinking. *)
+     `bind` preserve integrated shrinking. An outer shrink from which k cannot
+     generate a value is not a candidate, so it is dropped. *)
   fun roseBind (Rose (x, xs)) k =
     let val Rose (y, ys) = k x
     in Rose (y, fn () =>
-         List.map (fn t => roseBind t k) (xs ()) @ ys ())
+         List.mapPartial
+           (fn t => SOME (roseBind t k) handle GenFailure _ => NONE) (xs ())
+         @ ys ())
     end
 
   (* Pair two trees, shrinking the left then the right. *)
@@ -94,16 +99,33 @@ struct
 
   fun noShrink g = (fn size => fn st => Rose (root (g size st), fn () => []))
 
+  (* The first try uses the given state, so `filter` does not change a value
+     that passes. Each retry runs on a fresh state seeded from the next output
+     word (as `check` does per case); stepping the state itself would hand most
+     of the rejected value's draws to the next try. The size grows by one every
+     ten tries, so a predicate that no small value satisfies can still be met. *)
+  val maxFilterTries = 1000
+
   fun filter p g =
     (fn size => fn st =>
        let
-         fun loop (k, st) =
-           let val t = g size st
-           in if p (root t) then filterRose p t
-              else if k <= 0 then raise Domain
-              else loop (k - 1, #2 (R.next st))
-           end
-       in loop (1000, st) end)
+         (* st: the state for this try; src: where the next retry's seed comes
+            from *)
+         fun loop (k, st, src) =
+           if k >= maxFilterTries then
+             raise GenFailure
+               ("filter: no value satisfied the predicate in "
+                ^ Int.toString maxFilterTries ^ " tries")
+           else
+             let
+               val t = g (size + k div 10) st
+             in
+               if p (root t) then filterRose p t
+               else
+                 let val (w, src') = R.next src
+                 in loop (k + 1, R.seed w, src') end
+             end
+       in loop (0, st, st) end)
 
   fun suchThat g p = filter p g
 
@@ -318,12 +340,13 @@ struct
         val (w, _) = R.next st
     in (t, w) end
 
+  (* Every sample gets its own state, seeded from the next output word. *)
   fun sampleN count sd g =
     let
       fun loop (0, _, acc) = List.rev acc
         | loop (k, st, acc) =
-            let val t = g defaultMaxSize st
-                val (_, st') = R.next st
+            let val (w, st') = R.next st
+                val t = g defaultMaxSize (R.seed w)
             in loop (k - 1, st', root t :: acc) end
     in if count <= 0 then [] else loop (count, R.seed sd, []) end
 
@@ -346,14 +369,21 @@ struct
 
   type property = int -> R.state -> caseResult
 
-  (* Greedy DFS minimisation: descend into the first child that still fails. *)
-  fun minimise (badRoot : 'a -> bool) (tree : 'a rose) =
+  (* Greedy DFS minimisation: descend into the first child that still fails,
+     for at most `limit` steps if one is given. *)
+  fun minimise (limit : int option) (badRoot : 'a -> bool) (tree : 'a rose) =
     let
       fun go (r, steps) =
-        case List.find (fn c => badRoot (root c)) (children r) of
-            NONE => (root r, steps)
-          | SOME c => go (c, steps + 1)
+        if limit = SOME steps then (root r, steps)
+        else
+          case List.find (fn c => badRoot (root c)) (children r) of
+              NONE => (root r, steps)
+            | SOME c => go (c, steps + 1)
     in go (tree, 0) end
+
+  (* Integrated trees are finite, but a user shrinker may offer a value again
+     (`fn n => [n div 2]` maps ~1 to ~1), which unfolds to an endless path. *)
+  val maxUserShrinks = 10000
 
   fun forAllP (g : 'a gen) (showf : 'a -> string) (body : 'a -> prop) : property =
     (fn size => fn st =>
@@ -367,7 +397,7 @@ struct
          else
            let
              fun bad v = not (#ok ((body v) handle _ => ff))
-             val (v, steps) = minimise bad tree
+             val (v, steps) = minimise NONE bad tree
            in
              { failed = true, counterexample = showf v, shrinks = steps, labels = [] }
            end
@@ -386,7 +416,8 @@ struct
          if ok x then
            { failed = false, counterexample = "", shrinks = 0, labels = [] }
          else
-           let val (v, steps) = minimise (fn w => not (ok w)) (unfold x)
+           let val (v, steps) = minimise (SOME maxUserShrinks)
+                                       (fn w => not (ok w)) (unfold x)
            in { failed = true, counterexample = showf v, shrinks = steps, labels = [] } end
        end)
 
@@ -413,7 +444,15 @@ struct
         | sort (x :: xs) = insert (x, sort xs)
     in sort counts end
 
+  (* A case counts once per label, however often it was tagged with it. *)
+  fun distinct labels =
+    List.foldr
+      (fn (l, acc) => if List.exists (fn m => m = l) acc then acc else l :: acc)
+      [] labels
+
   fun check { seed, numTests } (property : property) : result =
+    if numTests < 0 then raise Domain
+    else
     let
       fun sizeFor i =
         if numTests <= 1 then defaultMaxSize
@@ -425,11 +464,14 @@ struct
           let
             val (w, st') = R.next st
             val r = property (sizeFor i) (R.seed w)
+              handle GenFailure msg =>
+                { failed = true, counterexample = "<generator failed: " ^ msg ^ ">"
+                , shrinks = 0, labels = [] }
           in
             if #failed r then
               Failed { counterexample = #counterexample r
                      , seed = seed, shrinks = #shrinks r, tests = i }
-            else loop (i + 1, st', #labels r @ labelAcc)
+            else loop (i + 1, st', distinct (#labels r) @ labelAcc)
           end
     in loop (1, R.seed seed, []) end
 

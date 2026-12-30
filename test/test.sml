@@ -8,6 +8,9 @@ structure LruTests =
 struct
   open Harness
 
+  (* the cache with its internal counters limited to 8 *)
+  structure Small = LruFn (val maxCount = SOME 8)
+
   val intEq : int * int -> bool = (op =)
 
   fun keys c = List.map #1 (Lru.toList c)
@@ -100,6 +103,78 @@ struct
       val c = Lru.putAt c 8 1 111   (* rewrite at 8 resets the clock *)
       val (h15, c) = Lru.getAt c 15 1
       val () = checkBool "rewrite extends ttl" (true, h15 = SOME 111)
+
+      (* --- capacity 0 stores nothing; negative parameters are rejected --- *)
+      val () = section "capacity and ttl limits"
+      val c = Lru.put (Lru.make {capacity = 0, policy = Lru.LRU, eq = intEq}) 1 10
+      val () = checkInt "capacity 0: size stays 0" (0, Lru.size c)
+      val () = checkBool "capacity 0: get misses" (true, #1 (Lru.get c 1) = NONE)
+      val c = Lru.makeTtl {capacity = 0, policy = Lru.LFU, ttl = 5, eq = intEq}
+      val () = checkInt "capacity 0 with ttl: size stays 0" (0, Lru.size (Lru.putAt c 3 1 10))
+      fun domain f = (ignore (f ()); false) handle Domain => true | _ => false
+      fun mkTtl (cap, ttl) () =
+        Lru.makeTtl {capacity = cap, policy = Lru.LRU, ttl = ttl, eq = intEq}
+      val () = check "negative capacity raises Domain"
+        (domain (fn () => Lru.make {capacity = ~1, policy = Lru.LRU, eq = intEq})
+         andalso domain (mkTtl (~1, 5)))
+      val () = check "negative ttl raises Domain" (domain (mkTtl (2, ~1)))
+      val c = Lru.putAt (mkTtl (2, 0) ()) 5 1 10
+      val () = checkBool "ttl 0: alive in the same tick" (true, #1 (Lru.getAt c 5 1) = SOME 10)
+      val () = checkBool "ttl 0: expired one tick later" (true, #1 (Lru.getAt c 6 1) = NONE)
+
+      (* --- plain put/get on a TTL cache: no expiry --- *)
+      val () = section "plain put/get on a TTL cache"
+      val c = Lru.putAt (mkTtl (10, 10) ()) 100 1 11
+      val c = Lru.put c 2 22
+      val (r, c') = Lru.getAt c 105 2
+      val () = checkBool "put entry is alive at tick 105" (true, r = SOME 22)
+      val () = checkInt "putAt entry kept by put" (2, Lru.size c')
+      val (r, c') = Lru.getAt c 1000 2
+      val () = checkBool "put entry never expires" (true, r = SOME 22)
+      val () = checkIntList "putAt entry still expires" ([2], keys c')
+      val c = Lru.putAt (mkTtl (10, 10) ()) ~100 1 11
+      val () = checkBool "get expires nothing" (true, #1 (Lru.get c 1) = SOME 11)
+      val (_, c') = Lru.get c 1
+      val () = checkBool "get keeps the write tick" (true, #1 (Lru.getAt c' ~80 1) = NONE)
+      val () = checkBool "putAt over put restores expiry"
+        (true, #1 (Lru.getAt (Lru.putAt (Lru.put c 1 5) 0 1 6) 11 1) = NONE)
+
+      (* --- ticks further apart than a 32-bit Int can express --- *)
+      val () = section "wide tick range"
+      val c = Lru.putAt (mkTtl (4, 10) ()) ~2000000000 1 11
+      fun missAt now = (not (isSome (#1 (Lru.getAt c now 1)))) handle Overflow => false
+      val () = check "age above 2^31 expires, no Overflow" (missAt 2000000000)
+      val c = Lru.putAt (mkTtl (4, 10) ()) 2000000000 1 11
+      val () = check "age below -2^31 is alive, no Overflow"
+        ((#1 (Lru.getAt c ~2000000000 1) = SOME 11) handle Overflow => false)
+
+      (* --- counter limit: with the limit at 8 instead of maxInt, a long run
+         must behave as with an unlimited counter --- *)
+      val () = section "counter limit"
+      fun step (i, (a, b, ok)) =
+        let
+          val k = (i * i + i div 3) mod 7
+        in
+          if i mod 3 = 0 then
+            let val (x, a) = Lru.get a k val (y, b) = Small.get b k
+            in (a, b, ok andalso x = y andalso Lru.toList a = Small.toList b) end
+          else
+            let val a = Lru.put a k i val b = Small.put b k i
+            in (a, b, ok andalso Lru.toList a = Small.toList b) end
+        end
+      val (_, _, same) =
+        List.foldl step
+          ( Lru.make {capacity = 4, policy = Lru.LRU, eq = intEq}
+          , Small.make {capacity = 4, policy = Small.LRU, eq = intEq}, true)
+          (List.tabulate (200, fn i => i))
+      val () = check "LRU order survives renumbering" same
+      (* key 1 reaches the frequency limit; key 2 stays below it *)
+      val c = Small.make {capacity = 2, policy = Small.LFU, eq = intEq}
+      val c = Small.put c 2 20
+      val c = List.foldl (fn (i, c) => Small.put c 1 i) c (List.tabulate (50, fn i => i))
+      val c = Small.put c 3 30
+      val () = checkIntList "LFU keeps the most used key at the limit"
+        ([3, 1], List.map #1 (Small.toList c))
 
       (* ----------------------------------------------------------------- *)
       val () = section "properties (sml-check, seed 0wx1)"

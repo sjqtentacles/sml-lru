@@ -77,6 +77,7 @@ sig
       (* Primitive generators. *)
       val int      : int gen                    (* small ints, both signs *)
       val intRange : int * int -> int gen        (* uniform in [lo, hi] *)
+        (* raises Domain if lo > hi or if hi - lo >= 2^64 *)
       val real     : real gen                    (* in [0, 1) *)
       val bool     : bool gen
       val char     : char gen                    (* printable ASCII *)
@@ -123,7 +124,14 @@ sig
 
   (* Execute every test in every suite. Prints TAP-style "ok"/"not ok" lines
      and a final "<p> passed, <f> failed" summary. Returns true iff all
-     tests passed. Catches TestFailure and any other exception per-test, so
+     tests passed. In names and failure reasons, line breaks are printed as
+     \n and \r, and `\` and `#` as `\\` and `\#`; a reason that starts with
+     TODO or SKIP is preceded by "failed: ", so that it is not read as a TAP
+     directive. Catches TestFailure and any other exception per-test, so
      one failing test never aborts the run. *)
   val run : suite list -> bool
+
+  (* The line `run` prints for one test, without the final newline: its number,
+     its name, and the failure reason (NONE if it passed). *)
+  val resultLine : int * string * string option -> string
 end
