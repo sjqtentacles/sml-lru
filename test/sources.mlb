@@ -18,5 +18,7 @@ $(SML_LIB)/basis/basis.mlb
 
 harness.sml
 test.sml
+model.sml
+test_more.sml
 entry.sml
 main.sml
